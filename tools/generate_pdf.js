@@ -1,13 +1,15 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { findChromeExecutable, runHeadless } = require("./chrome");
+const { pathToFileURL } = require("node:url");
 
 const root = path.join(__dirname, "..");
 const inputPath = process.argv[2] || path.join(root, "dist", "article.html");
 const outputPath = process.argv[3] || path.join(root, "dist", "article.pdf");
 
 if (!fs.existsSync(inputPath)) {
-  const generated = spawnSync("node", ["tools/generate_artifacts.js"], { cwd: root, encoding: "utf8" });
+  const generated = spawnSync(process.execPath, ["tools/generate_artifacts.js"], { cwd: root, encoding: "utf8" });
   if (generated.status !== 0) {
     console.error(generated.stderr || generated.stdout || "Failed to generate article HTML before PDF export.");
     process.exit(generated.status || 1);
@@ -27,13 +29,10 @@ if (!chrome) {
 }
 
 fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-const result = spawnSync(chrome, [
-  "--headless",
-  "--disable-gpu",
-  "--no-sandbox",
+const result = runHeadless(chrome, [
   `--print-to-pdf=${outputPath}`,
-  pathToFileUrl(inputPath)
-], { encoding: "utf8" });
+  pathToFileURL(inputPath).href
+]);
 
 if (result.status !== 0) {
   console.error(result.stderr || result.stdout || "Chrome PDF export failed.");
@@ -47,19 +46,3 @@ if (pdf.size <= 0) {
 }
 
 console.log(`Generated PDF: ${outputPath}`);
-
-function findChromeExecutable() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    process.env.GOOGLE_CHROME_SHIM,
-    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-    path.join(process.env.LOCALAPPDATA || "", "Google", "Chrome", "Application", "chrome.exe")
-  ].filter(Boolean);
-  return candidates.find((candidate) => fs.existsSync(candidate)) || null;
-}
-
-function pathToFileUrl(filePath) {
-  const resolved = path.resolve(filePath).replace(/\\/g, "/");
-  return `file:///${encodeURI(resolved)}`;
-}

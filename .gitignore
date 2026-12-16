@@ -1,2 +1,8 @@
 .npm-cache/
 npm-debug.log*
+
+# Rebuilt from extension/ and the video timeline. Keep the published sample documents and MP4.
+/dist/package/
+/dist/video/concat.txt
+/dist/video/frames/
+/dist/video/png-frames/

@@ -8,7 +8,13 @@
 npm run verify
 ```
 
+验证在独立临时目录运行，结束后自动清理，不覆盖已有的 `dist/`。需要手动检查生成文件时，使用第 6 节的命令。
+
+缺少 Chrome 时，PDF 导出会标记为 `SKIP`。缺少 Chrome 或 FFmpeg 时，MP4 导出也会标记为 `SKIP`。
+
 该命令会检查：
+
+- 扩展打包时缺少源码或 ZIP 无法替换，是否保留上一版输出。
 
 - `manifest.json` 是否为 MV3。
 - 插件和工具脚本语法。
@@ -225,11 +231,12 @@ npm run render-video:frames
 - `dist/article.html`
 - `dist/article.md`
 - `dist/article.doc`
-- `dist/article.pdf`
 - `dist/video-timeline.json`
 - `dist/video-storyboard.html`
 - `dist/video/frames/*.svg`
 - `dist/video/concat.txt`
+
+安装 Chrome 后运行 `npm run generate:pdf` 会生成 `dist/article.pdf`。如果浏览器安装在自定义目录，可设置 `CHROME_PATH` 指向可执行文件。
 
 如本机安装 Chrome 和 FFmpeg，可继续运行：
 

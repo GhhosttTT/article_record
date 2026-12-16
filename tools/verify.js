@@ -2,8 +2,14 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { findChromeExecutable } = require("./chrome");
 
-const root = path.join(__dirname, "..");
+// Run the real CLI defaults in a clean copy. Never overwrite a user's exports.
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "sop 验证 #"));
+process.once("exit", () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+for (const entry of ["tools", "extension", "examples", "test-pages", "package.json", "README.md", "DATA_MODEL.md", "TESTING.md"]) {
+  fs.cpSync(path.join(__dirname, "..", entry), path.join(root, entry), { recursive: true });
+}
 const checks = [];
 
 runCheck("manifest.json 可解析且为 MV3", () => {
@@ -23,6 +29,7 @@ runCheck("manifest.json 可解析且为 MV3", () => {
   "extension/shared/artifacts.js",
   "extension/viewer_artifacts.js",
   "extension/viewer.js",
+  "tools/chrome.js",
   "tools/generate_artifacts.js",
   "tools/generate_pdf.js",
   "tools/package_extension.js",
@@ -31,13 +38,13 @@ runCheck("manifest.json 可解析且为 MV3", () => {
   "tools/verify.js"
 ].forEach((file) => {
   runCheck(`${file} 语法检查`, () => {
-    const result = spawnSync("node", ["--check", file], { cwd: root, encoding: "utf8" });
+    const result = spawnSync(process.execPath, ["--check", file], { cwd: root, encoding: "utf8" });
     assert(result.status === 0, result.stderr || result.stdout || `${file} 语法检查失败`);
   });
 });
 
 runCheck("离线生成器可生成文章、时间轴和视频分镜", () => {
-  const result = spawnSync("node", ["tools/generate_artifacts.js"], { cwd: root, encoding: "utf8" });
+  const result = spawnSync(process.execPath, ["tools/generate_artifacts.js"], { cwd: root, encoding: "utf8" });
   assert(result.status === 0, result.stderr || result.stdout || "generate_artifacts 执行失败");
   assertExists("dist/article.html");
   assertExists("dist/article.md");
@@ -53,12 +60,12 @@ runCheck("离线 PDF 导出可复用 SOP HTML", () => {
   assert(pdfTool.includes("dist\", \"article.html"), "PDF 导出必须默认读取 dist/article.html");
   assert(pdfTool.includes("--print-to-pdf"), "PDF 导出必须通过 Chrome 打印生成 PDF");
   assert(pdfTool.includes("findChromeExecutable"), "PDF 导出必须查找 Chrome 可执行文件");
-  assert(pdfTool.includes("pathToFileUrl"), "PDF 导出必须用 file URL 打开 SOP HTML");
+  assert(pdfTool.includes("pathToFileURL"), "PDF 导出必须用 file URL 打开 SOP HTML");
 
   const chrome = findChromeExecutable();
-  if (!chrome) return;
+  if (!chrome) return "未找到 Chrome，跳过 PDF 导出";
 
-  const result = spawnSync("node", ["tools/generate_pdf.js"], { cwd: root, encoding: "utf8" });
+  const result = spawnSync(process.execPath, ["tools/generate_pdf.js"], { cwd: root, encoding: "utf8" });
   assert(result.status === 0, result.stderr || result.stdout || "generate_pdf 执行失败");
   assertExists("dist/article.pdf");
   const stat = fs.statSync(path.join(root, "dist/article.pdf"));
@@ -66,14 +73,64 @@ runCheck("离线 PDF 导出可复用 SOP HTML", () => {
 });
 
 runCheck("扩展可打包为 zip", () => {
-  const result = spawnSync("node", ["tools/package_extension.js"], { cwd: root, encoding: "utf8" });
+  const result = spawnSync(process.execPath, ["tools/package_extension.js"], { cwd: root, encoding: "utf8" });
   assert(result.status === 0, result.stderr || result.stdout || "package_extension 执行失败");
   assertExists("dist/package/sop-recorder-mvp/manifest.json");
   assertExists("dist/package/sop-recorder-mvp.zip");
+  const zip = fs.readFileSync(path.join(root, "dist/package/sop-recorder-mvp.zip"));
+  assert(zip.readUInt32LE(0) === 0x04034b50, "扩展包必须使用 ZIP 格式");
+  const extracted = fs.mkdtempSync(path.join(root, "unpacked-"));
+  const relativeZip = path.join("..", "dist", "package", "sop-recorder-mvp.zip");
+  const unpack = process.platform === "win32"
+    ? spawnSync("tar", ["-xf", relativeZip], { cwd: extracted, encoding: "utf8" })
+    : spawnSync("unzip", ["-q", relativeZip], { cwd: extracted, encoding: "utf8" });
+  assert(unpack.status === 0, unpack.stderr || "扩展 ZIP 解压失败");
+  const staged = path.join(root, "dist/package/sop-recorder-mvp");
+  for (const file of fs.readdirSync(staged, { recursive: true })) {
+    if (fs.statSync(path.join(staged, file)).isDirectory()) continue;
+    const source = fs.readFileSync(path.join(root, "extension", file));
+    assert(source.equals(fs.readFileSync(path.join(staged, file))), "扩展目录与源码不一致 " + file);
+    assert(source.equals(fs.readFileSync(path.join(extracted, file))), "ZIP 与源码不一致 " + file);
+  }
+});
+
+runCheck("打包失败时保留已有 ZIP 和扩展目录", () => {
+  const archive = path.join(root, "dist/package/sop-recorder-mvp.zip");
+  const before = fs.readFileSync(archive);
+  const worker = path.join(root, "extension/background.js");
+  fs.renameSync(worker, worker + ".bak");
+  try {
+    const result = spawnSync(process.execPath, ["tools/package_extension.js"], { cwd: root, encoding: "utf8" });
+    assert(result.status !== 0, "缺少后台脚本时打包必须失败");
+    assert(fs.readFileSync(archive).equals(before), "打包失败不能覆盖上次的 ZIP");
+    assert(readText("dist/package/sop-recorder-mvp/background.js") === readText("extension/background.js.bak"),
+      "打包失败不能删除上次的解压目录");
+  } finally {
+    fs.renameSync(worker + ".bak", worker);
+  }
+});
+
+runCheck("无法替换 ZIP 时回滚已发布的扩展目录", () => {
+  const dir = path.join(root, "dist/package/sop-recorder-mvp");
+  const archive = dir + ".zip";
+  const marker = path.join(dir, "previous.txt");
+  fs.writeFileSync(marker, "previous");
+  fs.renameSync(archive, archive + ".bak");
+  try {
+    fs.mkdirSync(archive); // Force the final rename to fail on every platform.
+    const result = spawnSync(process.execPath, ["tools/package_extension.js"], { cwd: root, encoding: "utf8" });
+    assert(result.status > 0 && result.stderr.includes("rename"), "替换 ZIP 应在重命名时失败");
+    assert(fs.readFileSync(marker, "utf8") === "previous", "必须还原旧目录");
+    assert(!fs.readdirSync(path.dirname(dir)).some(file => file.startsWith(".build-")), "回滚成功后应清理临时目录");
+  } finally {
+    fs.rmdirSync(archive);
+    fs.renameSync(archive + ".bak", archive);
+    fs.rmSync(marker, { force: true });
+  }
 });
 
 runCheck("示例录制数据满足 schema 契约", () => {
-  const result = spawnSync("node", ["tools/validate_schema.js"], { cwd: root, encoding: "utf8" });
+  const result = spawnSync(process.execPath, ["tools/validate_schema.js"], { cwd: root, encoding: "utf8" });
   assert(result.status === 0, result.stderr || result.stdout || "validate_schema 执行失败");
 });
 
@@ -200,7 +257,7 @@ runCheck("文章和视频分镜都标注标签页切换", () => {
 });
 
 runCheck("视频帧生成器可输出 tab_transition SVG 帧", () => {
-  const result = spawnSync("node", ["tools/render_video.js", "--frames-only"], { cwd: root, encoding: "utf8" });
+  const result = spawnSync(process.execPath, ["tools/render_video.js", "--frames-only"], { cwd: root, encoding: "utf8" });
   assert(result.status === 0, result.stderr || result.stdout || "render_video 执行失败");
   const timeline = readJson("dist/video-timeline.json");
   const tabSegment = timeline.segments.find((segment) => segment.type === "tab_transition");
@@ -214,7 +271,7 @@ runCheck("视频帧生成器可输出 tab_transition SVG 帧", () => {
 });
 
 runCheck("视频帧生成器可输出 navigation 页面跳转 SVG 帧", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sop-render-nav-"));
+  const tmpDir = fs.mkdtempSync(path.join(root, "sop-render-nav-"));
   const timelinePath = path.join(tmpDir, "timeline.json");
   fs.writeFileSync(timelinePath, JSON.stringify({
     version: "0.1.0",
@@ -233,8 +290,10 @@ runCheck("视频帧生成器可输出 navigation 页面跳转 SVG 帧", () => {
       }
     ]
   }), "utf8");
-  const result = spawnSync("node", ["tools/render_video.js", "--frames-only", timelinePath, tmpDir], { cwd: root, encoding: "utf8" });
+  const result = spawnSync(process.execPath, ["tools/render_video.js", "--frames-only", timelinePath, tmpDir], { cwd: root, encoding: "utf8" });
   assert(result.status === 0, result.stderr || result.stdout || "navigation 视频帧生成失败");
+  const concat = fs.readFileSync(path.join(tmpDir, "concat.txt"), "utf8");
+  assert(concat.startsWith("file 'frames/segment_navigation.svg'\n"), "视频索引应使用相对路径");
   const frame = fs.readFileSync(path.join(tmpDir, "frames", "segment_navigation.svg"), "utf8");
   assert(frame.includes("页面跳转"), "navigation SVG 缺少页面跳转标题");
   assert(frame.includes("y=\"586\" width=\"1280\" height=\"134\""), "navigation SVG 必须使用底部字幕条");
@@ -251,7 +310,7 @@ runCheck("默认视频帧不输出 chapter_intro 章节 SVG 帧", () => {
 });
 
 runCheck("视频帧生成器会清理旧 segment SVG 帧", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sop-render-clean-"));
+  const tmpDir = fs.mkdtempSync(path.join(root, "sop-render-clean-"));
   const frameDir = path.join(tmpDir, "frames");
   fs.mkdirSync(frameDir, { recursive: true });
   fs.writeFileSync(path.join(frameDir, "segment_stale.svg"), "<svg></svg>", "utf8");
@@ -274,7 +333,7 @@ runCheck("视频帧生成器会清理旧 segment SVG 帧", () => {
       }
     ]
   }), "utf8");
-  const result = spawnSync("node", ["tools/render_video.js", "--frames-only", timelinePath, tmpDir], { cwd: root, encoding: "utf8" });
+  const result = spawnSync(process.execPath, ["tools/render_video.js", "--frames-only", timelinePath, tmpDir], { cwd: root, encoding: "utf8" });
   assert(result.status === 0, result.stderr || result.stdout || "render_video 清理旧帧验证失败");
   assert(!fs.existsSync(path.join(frameDir, "segment_stale.svg")), "render_video 必须清理旧 segment SVG 帧");
   assert(!fs.existsSync(path.join(frameDir, "chapter_intro_stale.svg")), "render_video 必须清理旧 chapter_intro SVG 帧");
@@ -306,7 +365,7 @@ runCheck("视频帧生成器可渲染真实截图、高亮和打码", () => {
   assert(renderVideo.includes("{ x: 32, y: 24, width: 1216, height: 548 }"), "render_video.js 必须使用大面积截图主画面");
   assert(renderVideo.includes("已打码"), "render_video.js 必须在有打码区域时显示提示");
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sop-render-video-"));
+  const tmpDir = fs.mkdtempSync(path.join(root, "sop-render-video-"));
   const timelinePath = path.join(tmpDir, "timeline.json");
   const outputDir = path.join(tmpDir, "video");
   const timeline = {
@@ -328,7 +387,7 @@ runCheck("视频帧生成器可渲染真实截图、高亮和打码", () => {
     ]
   };
   fs.writeFileSync(timelinePath, JSON.stringify(timeline), "utf8");
-  const result = spawnSync("node", ["tools/render_video.js", "--frames-only", timelinePath, outputDir], { cwd: root, encoding: "utf8" });
+  const result = spawnSync(process.execPath, ["tools/render_video.js", "--frames-only", timelinePath, outputDir], { cwd: root, encoding: "utf8" });
   assert(result.status === 0, result.stderr || result.stdout || "真实截图视频帧生成失败");
   const frame = fs.readFileSync(path.join(outputDir, "frames", "segment_realshot.svg"), "utf8");
   assert(frame.includes("<image href=\"data:image/svg+xml"), "真实截图帧必须包含 image");
@@ -344,7 +403,7 @@ runCheck("视频帧生成器可渲染真实截图、高亮和打码", () => {
 });
 
 runCheck("视频生成器缺少操作截图时输出空白步骤帧", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sop-render-missing-shot-"));
+  const tmpDir = fs.mkdtempSync(path.join(root, "sop-render-missing-shot-"));
   const timelinePath = path.join(tmpDir, "timeline.json");
   fs.writeFileSync(timelinePath, JSON.stringify({
     version: "0.1.0",
@@ -360,7 +419,7 @@ runCheck("视频生成器缺少操作截图时输出空白步骤帧", () => {
       }
     ]
   }), "utf8");
-  const result = spawnSync("node", ["tools/render_video.js", "--frames-only", timelinePath, tmpDir], { cwd: root, encoding: "utf8" });
+  const result = spawnSync(process.execPath, ["tools/render_video.js", "--frames-only", timelinePath, tmpDir], { cwd: root, encoding: "utf8" });
   assert(result.status === 0, result.stderr || result.stdout || "缺少操作截图时也应生成空白步骤帧");
   const frame = fs.readFileSync(path.join(tmpDir, "frames", "segment_missing_visual.svg"), "utf8");
   assert(frame.includes("暂无截图"), "缺少截图时必须输出空白步骤画面提示");
@@ -373,14 +432,14 @@ runCheck("视频生成器可通过 PNG 中间帧合成 MP4", () => {
   assert(renderVideo.includes("renderPngFramesWithChrome"), "render_video.js 必须先用 Chrome 渲染 PNG 中间帧");
   assert(renderVideo.includes("png-frames"), "render_video.js 必须输出 PNG 中间帧目录");
   assert(renderVideo.includes("findChromeExecutable"), "render_video.js 必须查找 Chrome 可执行文件");
-  assert(renderVideo.includes("pathToFileUrl"), "render_video.js 必须用 file URL 打开 SVG 帧");
+  assert(renderVideo.includes("pathToFileURL"), "render_video.js 必须用 file URL 打开 SVG 帧");
   assert(renderVideo.includes("cleanGeneratedPngFrames"), "render_video.js 必须清理旧 PNG 中间帧");
 
   const ffmpeg = spawnSync("ffmpeg", ["-version"], { cwd: root, encoding: "utf8" });
   const chrome = findChromeExecutable();
-  if (ffmpeg.status !== 0 || !chrome) return;
+  if (ffmpeg.status !== 0 || !chrome) return "未找到 FFmpeg 或 Chrome，跳过 MP4 导出";
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sop-render-mp4-"));
+  const tmpDir = fs.mkdtempSync(path.join(root, "sop-render-mp4-"));
   const timelinePath = path.join(tmpDir, "timeline.json");
   const outputDir = path.join(tmpDir, "video");
   fs.writeFileSync(timelinePath, JSON.stringify({
@@ -398,13 +457,17 @@ runCheck("视频生成器可通过 PNG 中间帧合成 MP4", () => {
       }
     ]
   }), "utf8");
-  const result = spawnSync("node", ["tools/render_video.js", timelinePath, outputDir], { cwd: root, encoding: "utf8" });
+  const result = spawnSync(process.execPath, ["tools/render_video.js", timelinePath, outputDir], { cwd: root, encoding: "utf8" });
   assert(result.status === 0, result.stderr || result.stdout || "render_video MP4 生成失败");
   const pngPath = path.join(outputDir, "png-frames", "segment_mp4.png");
   const mp4Path = path.join(outputDir, "sop-video.mp4");
   assert(fs.existsSync(pngPath), "render_video 必须生成 PNG 中间帧");
   assert(fs.existsSync(mp4Path), "render_video 必须生成 MP4 文件");
   assert(fs.statSync(mp4Path).size > 1024, "生成的 MP4 文件不应为空");
+  const png = fs.readFileSync(pngPath);
+  const frames = spawnSync(process.execPath, ["tools/render_video.js", "--frames-only", timelinePath, outputDir],
+    { cwd: root, encoding: "utf8" });
+  assert(frames.status === 0 && fs.readFileSync(pngPath).equals(png), "仅生成 SVG 时必须保留已有 PNG 帧");
 });
 
 runCheck("测试页覆盖注册、邮箱、新建公司关键操作", () => {
@@ -2479,6 +2542,8 @@ for (const check of checks) {
     console.error(`FAIL ${check.name}`);
     console.error(`  ${check.error.message}`);
     process.exitCode = 1;
+  } else if (check.skipped) {
+    console.log(`SKIP ${check.name} (${check.skipped})`);
   } else {
     console.log(`PASS ${check.name}`);
   }
@@ -2486,8 +2551,8 @@ for (const check of checks) {
 
 function runCheck(name, fn) {
   try {
-    fn();
-    checks.push({ name });
+    const skipped = fn();
+    checks.push({ name, skipped });
   } catch (error) {
     checks.push({ name, error });
   }
@@ -2514,30 +2579,19 @@ function assertSchemaRejectsHref(href, expectedMessage) {
 }
 
 function assertSchemaRejectsRecordingUrl(mutator, expectedMessage) {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sop-schema-href-"));
+  const tmpDir = fs.mkdtempSync(path.join(root, "sop-schema-href-"));
   try {
     const fixture = readJson("examples/sample-recording.json");
     mutator(fixture);
     const fixturePath = path.join(tmpDir, "recording.json");
     fs.writeFileSync(fixturePath, JSON.stringify(fixture), "utf8");
 
-    const result = spawnSync("node", ["tools/validate_schema.js", fixturePath], { cwd: root, encoding: "utf8" });
+    const result = spawnSync(process.execPath, ["tools/validate_schema.js", fixturePath], { cwd: root, encoding: "utf8" });
     assert(result.status !== 0, "validate_schema 应拒绝不安全 URL");
     assert(`${result.stderr}\n${result.stdout}`.includes(expectedMessage), `validate_schema 错误信息应包含：${expectedMessage}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-}
-
-function findChromeExecutable() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    process.env.GOOGLE_CHROME_SHIM,
-    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-    path.join(process.env.LOCALAPPDATA || "", "Google", "Chrome", "Application", "chrome.exe")
-  ].filter(Boolean);
-  return candidates.find((candidate) => fs.existsSync(candidate)) || null;
 }
 
 function assert(condition, message) {

@@ -1,6 +1,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { findChromeExecutable, runHeadless } = require("./chrome");
+const { pathToFileURL } = require("node:url");
 
 const framesOnly = process.argv.includes("--frames-only");
 const resolution = resolveVideoResolution(process.argv);
@@ -16,26 +18,36 @@ const VIDEO_HEIGHT = resolution.height;
 const VIDEO_VIEWBOX_WIDTH = 1280;
 const VIDEO_VIEWBOX_HEIGHT = 720;
 const FINAL_HOLD_SECONDS = 1;
-fs.mkdirSync(frameDir, { recursive: true });
-fs.mkdirSync(pngFrameDir, { recursive: true });
-cleanGeneratedFrames(frameDir);
-cleanGeneratedPngFrames(pngFrameDir);
-
-const svgConcatLines = [];
-for (const segment of timeline.segments || []) {
-  const framePath = path.join(frameDir, `${segment.id}.svg`);
-  fs.writeFileSync(framePath, renderFrame(segment), "utf8");
-  svgConcatLines.push(`file '${toFfmpegPath(framePath)}'`);
-  svgConcatLines.push(`duration ${segment.endTime - segment.startTime}`);
+const segments = timeline.segments || [];
+const ids = new Set();
+for (const { id } of segments) {
+  if (typeof id !== "string" || !id || /[\\/\x00-\x1f:*?"<>|]/.test(id) || ids.has(id.toLowerCase())) {
+    throw new Error("Each frame needs a unique, safe file name");
+  }
+  ids.add(id.toLowerCase());
 }
 
-if (timeline.segments?.length) {
-  const lastFrame = path.join(frameDir, `${timeline.segments.at(-1).id}.svg`);
-  svgConcatLines.push(`file '${toFfmpegPath(lastFrame)}'`);
-  svgConcatLines.push(`duration ${FINAL_HOLD_SECONDS}`);
+fs.mkdirSync(frameDir, { recursive: true });
+cleanGeneratedFrames(frameDir);
+for (const segment of segments) {
+  fs.writeFileSync(path.join(frameDir, `${segment.id}.svg`), renderFrame(segment), "utf8");
 }
 
 const concatPath = path.join(outputDir, "concat.txt");
+// FFmpeg resolves entries relative to concat.txt, even after the directory moves.
+function writeConcat(folder, extension) {
+  const lines = [];
+  for (const segment of segments) {
+    const file = `file '${toFfmpegPath(folder + "/" + segment.id + extension)}'`;
+    lines.push(file, `duration ${segment.endTime - segment.startTime}`);
+    if (segment === segments.at(-1)) {
+      lines.push(file, `duration ${FINAL_HOLD_SECONDS}`, file);
+    }
+  }
+  fs.writeFileSync(concatPath, lines.join("\n"), "utf8");
+  console.log(`Generated concat list: ${concatPath}`);
+}
+
 console.log(`Generated frames: ${frameDir}`);
 
 if (!framesOnly) {
@@ -50,36 +62,26 @@ if (!framesOnly) {
       process.exitCode = 2;
       process.exit();
     }
-    renderPngFramesWithChrome(chrome, timeline.segments || [], frameDir, pngFrameDir);
-    const pngConcatLines = [];
-    for (const segment of timeline.segments || []) {
-      const pngPath = path.join(pngFrameDir, `${segment.id}.png`);
-      pngConcatLines.push(`file '${toFfmpegPath(pngPath)}'`);
-      pngConcatLines.push(`duration ${segment.endTime - segment.startTime}`);
-    }
-    if (timeline.segments?.length) {
-      const lastPng = path.join(pngFrameDir, `${timeline.segments.at(-1).id}.png`);
-      pngConcatLines.push(`file '${toFfmpegPath(lastPng)}'`);
-      pngConcatLines.push(`duration ${FINAL_HOLD_SECONDS}`);
-      pngConcatLines.push(`file '${toFfmpegPath(lastPng)}'`);
-    }
-    fs.writeFileSync(concatPath, pngConcatLines.join("\n"), "utf8");
+    fs.mkdirSync(pngFrameDir, { recursive: true });
+    cleanGeneratedPngFrames(pngFrameDir);
+    renderPngFramesWithChrome(chrome, segments, frameDir, pngFrameDir);
+    writeConcat("png-frames", ".png");
     console.log(`Generated PNG frames: ${pngFrameDir}`);
-    console.log(`Generated concat list: ${concatPath}`);
 
     const outputPath = path.join(outputDir, "sop-video.mp4");
+    // Keep # and ? in parent directories out of FFmpeg’s concat URL resolver.
     const result = spawnSync(ffmpegPath, [
       "-y",
       "-f", "concat",
       "-safe", "0",
-      "-i", concatPath,
+      "-i", "concat.txt",
       "-vf", "fps=30,format=yuv420p",
       "-c:v", "libx264",
       "-preset", "slow",
       "-crf", "16",
       "-movflags", "+faststart",
-      outputPath
-    ], { encoding: "utf8" });
+      "sop-video.mp4"
+    ], { cwd: outputDir, encoding: "utf8" });
     if (result.status !== 0) {
       console.error(result.stderr || result.stdout);
       process.exit(result.status || 1);
@@ -87,8 +89,7 @@ if (!framesOnly) {
     console.log(`Generated MP4: ${outputPath}`);
   }
 } else {
-  fs.writeFileSync(concatPath, svgConcatLines.join("\n"), "utf8");
-  console.log(`Generated concat list: ${concatPath}`);
+  writeConcat("frames", ".svg");
 }
 
 function resolveVideoResolution(argv) {
@@ -366,30 +367,16 @@ function renderPngFramesWithChrome(chrome, segments, svgDir, pngDir) {
   for (const segment of segments) {
     const svgPath = path.join(svgDir, `${segment.id}.svg`);
     const pngPath = path.join(pngDir, `${segment.id}.png`);
-    const result = spawnSync(chrome, [
-      "--headless",
-      "--disable-gpu",
-      "--no-sandbox",
+    const result = runHeadless(chrome, [
       `--window-size=${VIDEO_WIDTH},${VIDEO_HEIGHT}`,
       `--screenshot=${pngPath}`,
-      pathToFileUrl(svgPath)
-    ], { encoding: "utf8" });
+      pathToFileURL(svgPath).href
+    ]);
     if (result.status !== 0 || !fs.existsSync(pngPath)) {
       console.error(result.stderr || result.stdout || `Failed to render PNG frame: ${segment.id}`);
       process.exit(result.status || 1);
     }
   }
-}
-
-function findChromeExecutable() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    process.env.GOOGLE_CHROME_SHIM,
-    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-    path.join(process.env.LOCALAPPDATA || "", "Google", "Chrome", "Application", "chrome.exe")
-  ].filter(Boolean);
-  return candidates.find((candidate) => fs.existsSync(candidate)) || null;
 }
 
 function findFfmpegExecutable() {
@@ -402,10 +389,6 @@ function findFfmpegExecutable() {
   ], { encoding: "utf8" });
   const candidate = python.status === 0 ? python.stdout.trim().split(/\r?\n/).at(-1) : "";
   return candidate && fs.existsSync(candidate) ? candidate : null;
-}
-
-function pathToFileUrl(filePath) {
-  return `file:///${path.resolve(filePath).replaceAll("\\", "/")}`;
 }
 
 function fitRect(sourceWidth, sourceHeight, target, options = {}) {

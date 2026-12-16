@@ -8,8 +8,8 @@
 
 1. `extension/content.js` - 录制时的打码区域合并
 2. `extension/shared/artifacts.js` - 导出时的打码区域合并
-3. `dist/package/sop-recorder-mvp/content.js` - 打包版本同步
-4. `dist/package/sop-recorder-mvp/shared/artifacts.js` - 打包版本同步
+
+修改后运行 `npm run package:extension`，用新生成的扩展目录或 ZIP 复测打码效果。
 
 ## 核心改进
 

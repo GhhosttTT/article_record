@@ -61,7 +61,7 @@
 6. 打开任意普通网页，点击扩展图标开始录制。
 7. 操作页面后，点击“打开预览”查看 SOP 节点。
 
-更完整的手动验收流程见 [TESTING.md](C:/Users/Administrator/Documents/article/TESTING.md)。
+更完整的手动验收流程见 [TESTING.md](TESTING.md)。
 
 ## 本地测试流程
 
@@ -115,13 +115,13 @@ npm run generate:pdf
 npm run verify
 ```
 
-`npm run generate:pdf` 需要本机安装 Chrome，脚本会把 `dist/article.html` 打印为 `dist/article.pdf`。`npm run verify` 会检查 manifest、JS 语法、schema 契约、录制状态一致性、离线生成产物、视频时间轴、多标签页标注、页面跳转和弹窗标注、编辑器能力、同表单字段合并、隐私打码链路和视频帧渲染。
+`npm run generate:pdf` 需要本机安装 Chrome，脚本会把 `dist/article.html` 打印为 `dist/article.pdf`。`npm run verify` 在临时目录运行，保留现有导出文件。它会检查 manifest、JS 语法、schema 契约、录制状态一致性、离线生成产物、视频时间轴、多标签页标注、页面跳转和弹窗标注、编辑器能力、同表单字段合并、隐私打码链路和视频帧渲染。
 
-数据模型契约见 [DATA_MODEL.md](C:/Users/Administrator/Documents/article/DATA_MODEL.md)。
+数据模型契约见 [DATA_MODEL.md](DATA_MODEL.md)。
 
 ## 打包扩展
 
-运行：
+开发时直接加载 `extension/`。分发测试前运行以下命令。Windows 使用系统自带的 `tar`，macOS 和 Linux 需要 `zip` 与 `unzip`。
 
 ```powershell
 npm run package:extension
@@ -132,11 +132,11 @@ npm run package:extension
 - `dist/package/sop-recorder-mvp/`
 - `dist/package/sop-recorder-mvp.zip`
 
-`dist/package/sop-recorder-mvp/` 可以作为已解压扩展目录加载；zip 用于分发测试。
+`dist/package/sop-recorder-mvp/` 可以作为已解压扩展目录加载。ZIP 用于分发测试。两者由源码生成，Git 会忽略这些副本。新增运行文件时，请同步更新 `tools/package_extension.js` 的文件清单。
 
 ## 生成视频帧和 MP4
 
-当前脚本已经能把 `dist/video-timeline.json` 转成视频帧：
+运行下列命令可从 `dist/video-timeline.json` 重建视频帧和相对路径索引。索引和中间帧不提交到 Git。移动文件时，保留 `concat.txt` 与帧目录的相对位置。
 
 ```powershell
 npm run render-video:frames
