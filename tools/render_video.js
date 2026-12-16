@@ -3,6 +3,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { findChromeExecutable, runHeadless } = require("./chrome");
 const { pathToFileURL } = require("node:url");
+const { publishExport } = require("./publish_export");
 
 const framesOnly = process.argv.includes("--frames-only");
 const resolution = resolveVideoResolution(process.argv);
@@ -69,22 +70,28 @@ if (!framesOnly) {
     console.log(`Generated PNG frames: ${pngFrameDir}`);
 
     const outputPath = path.join(outputDir, "sop-video.mp4");
-    // Keep # and ? in parent directories out of FFmpeg’s concat URL resolver.
-    const result = spawnSync(ffmpegPath, [
-      "-y",
-      "-f", "concat",
-      "-safe", "0",
-      "-i", "concat.txt",
-      "-vf", "fps=30,format=yuv420p",
-      "-c:v", "libx264",
-      "-preset", "slow",
-      "-crf", "16",
-      "-movflags", "+faststart",
-      "sop-video.mp4"
-    ], { cwd: outputDir, encoding: "utf8" });
-    if (result.status !== 0) {
-      console.error(result.stderr || result.stdout);
-      process.exit(result.status || 1);
+    try {
+      publishExport(outputPath, (draft) => {
+        // Keep # and ? in parent directories out of FFmpeg's URL resolver.
+        const result = spawnSync(ffmpegPath, [
+          "-y",
+          "-f", "concat",
+          "-safe", "0",
+          "-i", "concat.txt",
+          "-vf", "fps=30,format=yuv420p",
+          "-c:v", "libx264",
+          "-preset", "slow",
+          "-crf", "16",
+          "-movflags", "+faststart",
+          path.relative(outputDir, draft)
+        ], { cwd: outputDir, encoding: "utf8" });
+        if (result.status !== 0) {
+          throw new Error(result.stderr || result.stdout || result.error?.message || "FFmpeg export failed.");
+        }
+      });
+    } catch (error) {
+      console.error(error.message);
+      process.exit(1);
     }
     console.log(`Generated MP4: ${outputPath}`);
   }

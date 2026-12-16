@@ -3,6 +3,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { findChromeExecutable, runHeadless } = require("./chrome");
 const { pathToFileURL } = require("node:url");
+const { publishExport } = require("./publish_export");
 
 const root = path.join(__dirname, "..");
 const inputPath = process.argv[2] || path.join(root, "dist", "article.html");
@@ -28,20 +29,18 @@ if (!chrome) {
   process.exit();
 }
 
-fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-const result = runHeadless(chrome, [
-  `--print-to-pdf=${outputPath}`,
-  pathToFileURL(inputPath).href
-]);
-
-if (result.status !== 0) {
-  console.error(result.stderr || result.stdout || "Chrome PDF export failed.");
-  process.exit(result.status || 1);
-}
-
-const pdf = fs.statSync(outputPath);
-if (pdf.size <= 0) {
-  console.error(`Generated PDF is empty: ${outputPath}`);
+try {
+  publishExport(outputPath, (draft) => {
+    const result = runHeadless(chrome, [
+      `--print-to-pdf=${draft}`,
+      pathToFileURL(inputPath).href
+    ]);
+    if (result.status !== 0) {
+      throw new Error(result.stderr || result.stdout || result.error?.message || "Chrome PDF export failed.");
+    }
+  });
+} catch (error) {
+  console.error(error.message);
   process.exit(1);
 }
 

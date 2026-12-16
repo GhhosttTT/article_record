@@ -3,6 +3,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { findChromeExecutable } = require("./chrome");
+const { publishExport } = require("./publish_export");
 
 // Run the real CLI defaults in a clean copy. Never overwrite a user's exports.
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "sop 验证 #"));
@@ -70,6 +71,28 @@ runCheck("离线 PDF 导出可复用 SOP HTML", () => {
   assertExists("dist/article.pdf");
   const stat = fs.statSync(path.join(root, "dist/article.pdf"));
   assert(stat.size > 1024, "article.pdf 必须是非空 PDF 文件");
+});
+
+runCheck("失败或空的导出不覆盖上一次成品", () => {
+  const dir = fs.mkdtempSync(path.join(root, "publish-export-"));
+  const target = path.join(dir, "clip.mp4");
+  fs.writeFileSync(target, "old");
+  for (const render of [
+    () => {},
+    (draft) => {
+      fs.writeFileSync(draft, "partial");
+      throw new Error("encoder failed");
+    }
+  ]) {
+    let rejected = false;
+    try { publishExport(target, render); }
+    catch { rejected = true; }
+    assert(rejected, "失败导出应报告错误");
+    assert(fs.readFileSync(target, "utf8") === "old", "旧文件不应被覆盖");
+  }
+  publishExport(target, (draft) => fs.writeFileSync(draft, "new"));
+  assert(fs.readFileSync(target, "utf8") === "new", "成功导出应替换旧文件");
+  assert(fs.readdirSync(dir).length === 1, "导出不得留下临时目录");
 });
 
 runCheck("扩展可打包为 zip", () => {
