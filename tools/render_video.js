@@ -11,92 +11,110 @@ const positionalArgs = process.argv.slice(2).filter((arg) => !arg.startsWith("--
 const timelinePath = positionalArgs[0] || path.join(__dirname, "..", "dist", "video-timeline.json");
 const outputDir = positionalArgs[1] || path.join(__dirname, "..", "dist", "video");
 
-const timeline = JSON.parse(fs.readFileSync(timelinePath, "utf8"));
-const frameDir = path.join(outputDir, "frames");
-const pngFrameDir = path.join(outputDir, "png-frames");
 const VIDEO_WIDTH = resolution.width;
 const VIDEO_HEIGHT = resolution.height;
 const VIDEO_VIEWBOX_WIDTH = 1280;
 const VIDEO_VIEWBOX_HEIGHT = 720;
 const FINAL_HOLD_SECONDS = 1;
-const segments = timeline.segments || [];
-const ids = new Set();
-for (const { id } of segments) {
-  if (typeof id !== "string" || !id || /[\\/\x00-\x1f:*?"<>|]/.test(id) || ids.has(id.toLowerCase())) {
-    throw new Error("Each frame needs a unique, safe file name");
+
+try {
+  renderVideo();
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}
+
+function renderVideo() {
+  const timeline = JSON.parse(fs.readFileSync(timelinePath, "utf8"));
+  const segments = timeline?.segments;
+  if (!Array.isArray(segments) || segments.length === 0) {
+    throw new Error("Timeline must contain at least one segment.");
   }
-  ids.add(id.toLowerCase());
-}
-
-fs.mkdirSync(frameDir, { recursive: true });
-cleanGeneratedFrames(frameDir);
-for (const segment of segments) {
-  fs.writeFileSync(path.join(frameDir, `${segment.id}.svg`), renderFrame(segment), "utf8");
-}
-
-const concatPath = path.join(outputDir, "concat.txt");
-// FFmpeg resolves entries relative to concat.txt, even after the directory moves.
-function writeConcat(folder, extension) {
-  const lines = [];
+  const ids = new Set();
   for (const segment of segments) {
-    const file = `file '${toFfmpegPath(folder + "/" + segment.id + extension)}'`;
-    lines.push(file, `duration ${segment.endTime - segment.startTime}`);
-    if (segment === segments.at(-1)) {
-      lines.push(file, `duration ${FINAL_HOLD_SECONDS}`, file);
+    const { id, startTime, endTime } = segment || {};
+    if (typeof id !== "string" || !id || /[\\/\x00-\x1f:*?"<>|]/.test(id) || ids.has(id.toLowerCase())) {
+      throw new Error("Each frame needs a unique, safe file name.");
     }
+    if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || startTime < 0 || endTime <= startTime) {
+      throw new Error("Each frame needs a finite, positive duration: " + id);
+    }
+    ids.add(id.toLowerCase());
   }
-  fs.writeFileSync(concatPath, lines.join("\n"), "utf8");
-  console.log(`Generated concat list: ${concatPath}`);
-}
 
-console.log(`Generated frames: ${frameDir}`);
-
-if (!framesOnly) {
-  const ffmpegPath = findFfmpegExecutable();
-  if (!ffmpegPath) {
-    console.warn("FFmpeg not found. Install ffmpeg or rerun with --frames-only to generate frames only.");
-    process.exitCode = 2;
-  } else {
-    const chrome = findChromeExecutable();
-    if (!chrome) {
-      console.warn("Chrome not found. Install Chrome or rerun with --frames-only to generate SVG frames only.");
-      process.exitCode = 2;
-      process.exit();
+  fs.mkdirSync(outputDir, { recursive: true });
+  const lockPath = path.join(outputDir, ".sop-video-render.lock");
+  try {
+    fs.mkdirSync(lockPath);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    throw new Error("A video export already holds " + lockPath +
+      ". Use another output directory, or remove the lock only after verifying the previous export stopped.");
+  }
+  try {
+    const frameDir = path.join(outputDir, "frames");
+    fs.mkdirSync(frameDir, { recursive: true });
+    cleanGeneratedFrames(frameDir);
+    for (const segment of segments) {
+      fs.writeFileSync(path.join(frameDir, segment.id + ".svg"), renderFrame(segment), "utf8");
     }
+    console.log("Generated frames: " + frameDir);
+
+    if (framesOnly) {
+      writeConcat(segments, "frames", ".svg");
+      return;
+    }
+
+    const ffmpegPath = findFfmpegExecutable();
+    const chrome = findChromeExecutable();
+    if (!ffmpegPath || !chrome) {
+      console.warn((!ffmpegPath ? "FFmpeg" : "Chrome") + " not found. SVG frames were kept.");
+      process.exitCode = 2;
+      return;
+    }
+    const pngFrameDir = path.join(outputDir, "png-frames");
     fs.mkdirSync(pngFrameDir, { recursive: true });
     cleanGeneratedPngFrames(pngFrameDir);
     renderPngFramesWithChrome(chrome, segments, frameDir, pngFrameDir);
-    writeConcat("png-frames", ".png");
-    console.log(`Generated PNG frames: ${pngFrameDir}`);
+    writeConcat(segments, "png-frames", ".png");
+    console.log("Generated PNG frames: " + pngFrameDir);
 
     const outputPath = path.join(outputDir, "sop-video.mp4");
+    publishExport(outputPath, (draft) => {
+      // Keep # and ? in parent directories out of FFmpeg's URL resolver.
+      const result = spawnSync(ffmpegPath, [
+        "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt",
+        "-vf", "fps=30,format=yuv420p", "-c:v", "libx264",
+        "-preset", "slow", "-crf", "16", "-movflags", "+faststart",
+        path.relative(outputDir, draft)
+      ], { cwd: outputDir, encoding: "utf8" });
+      if (result.status !== 0) {
+        throw new Error(result.stderr || result.stdout || result.error?.message || "FFmpeg export failed.");
+      }
+    });
+    console.log("Generated MP4: " + outputPath);
+  } finally {
     try {
-      publishExport(outputPath, (draft) => {
-        // Keep # and ? in parent directories out of FFmpeg's URL resolver.
-        const result = spawnSync(ffmpegPath, [
-          "-y",
-          "-f", "concat",
-          "-safe", "0",
-          "-i", "concat.txt",
-          "-vf", "fps=30,format=yuv420p",
-          "-c:v", "libx264",
-          "-preset", "slow",
-          "-crf", "16",
-          "-movflags", "+faststart",
-          path.relative(outputDir, draft)
-        ], { cwd: outputDir, encoding: "utf8" });
-        if (result.status !== 0) {
-          throw new Error(result.stderr || result.stdout || result.error?.message || "FFmpeg export failed.");
-        }
-      });
+      fs.rmdirSync(lockPath);
     } catch (error) {
-      console.error(error.message);
-      process.exit(1);
+      console.warn("Could not release video export lock " + lockPath + ": " + error.message);
     }
-    console.log(`Generated MP4: ${outputPath}`);
   }
-} else {
-  writeConcat("frames", ".svg");
+}
+
+// FFmpeg resolves entries relative to concat.txt, even after the directory moves.
+function writeConcat(segments, folder, extension) {
+  const concatPath = path.join(outputDir, "concat.txt");
+  const lines = [];
+  for (const segment of segments) {
+    const file = "file '" + toFfmpegPath(folder + "/" + segment.id + extension) + "'";
+    lines.push(file, "duration " + (segment.endTime - segment.startTime));
+    if (segment === segments.at(-1)) {
+      lines.push(file, "duration " + FINAL_HOLD_SECONDS, file);
+    }
+  }
+  fs.writeFileSync(concatPath, lines.join("\n"), "utf8");
+  console.log("Generated concat list: " + concatPath);
 }
 
 function resolveVideoResolution(argv) {
@@ -380,8 +398,8 @@ function renderPngFramesWithChrome(chrome, segments, svgDir, pngDir) {
       pathToFileURL(svgPath).href
     ]);
     if (result.status !== 0 || !fs.existsSync(pngPath)) {
-      console.error(result.stderr || result.stdout || `Failed to render PNG frame: ${segment.id}`);
-      process.exit(result.status || 1);
+      const reason = result.stderr || result.stdout || result.error?.message || "no PNG produced";
+      throw new Error(`Failed to render PNG frame ${segment.id}: ${reason}`);
     }
   }
 }
