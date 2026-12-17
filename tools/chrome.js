@@ -25,7 +25,11 @@ function runHeadless(chrome, args) {
       "--user-data-dir=" + profile, ...args
     ], { encoding: "utf8", timeout: 90000 });
   } finally {
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+    try {
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      console.warn(`Could not remove the temporary Chrome profile: ${error.message}`);
+    }
   }
 }
 

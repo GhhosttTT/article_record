@@ -6,19 +6,26 @@ const { pathToFileURL } = require("node:url");
 const { publishExport } = require("./publish_export");
 
 const root = path.join(__dirname, "..");
-const inputPath = process.argv[2] || path.join(root, "dist", "article.html");
+const defaultInputPath = path.join(root, "dist", "article.html");
+const inputPath = path.resolve(process.argv[2] || defaultInputPath);
 const outputPath = process.argv[3] || path.join(root, "dist", "article.pdf");
 
-if (!fs.existsSync(inputPath)) {
+if (inputPath === defaultInputPath && !fs.existsSync(inputPath)) {
   const generated = spawnSync(process.execPath, ["tools/generate_artifacts.js"], { cwd: root, encoding: "utf8" });
   if (generated.status !== 0) {
-    console.error(generated.stderr || generated.stdout || "Failed to generate article HTML before PDF export.");
+    console.error(generated.stderr || generated.stdout || generated.error?.message || "Failed to generate article HTML before PDF export.");
     process.exit(generated.status || 1);
   }
 }
 
-if (!fs.existsSync(inputPath)) {
-  console.error(`Article HTML not found: ${inputPath}`);
+if (!fs.existsSync(inputPath) || !fs.statSync(inputPath).isFile()) {
+  console.error(`Article HTML file not found: ${inputPath}`);
+  process.exit(1);
+}
+
+if (path.resolve(outputPath) === inputPath ||
+    (fs.existsSync(outputPath) && fs.realpathSync(outputPath) === fs.realpathSync(inputPath))) {
+  console.error("PDF output must not overwrite the HTML input.");
   process.exit(1);
 }
 
