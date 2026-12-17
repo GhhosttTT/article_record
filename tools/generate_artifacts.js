@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { publishExport } = require("./publish_export");
 const { buildArticleSteps, buildPrivacySafeArticleSteps, buildVideoTimeline } = require("../extension/shared/artifacts");
 
 const inputPath = process.argv[2] || path.join(__dirname, "..", "examples", "sample-recording.json");
@@ -17,7 +18,10 @@ fs.mkdirSync(outputDir, { recursive: true });
 fs.writeFileSync(path.join(outputDir, "article.html"), renderArticle(recording, tabs, exportSteps), "utf8");
 fs.writeFileSync(path.join(outputDir, "article.md"), renderArticleMarkdown(recording, tabs, exportSteps), "utf8");
 fs.writeFileSync(path.join(outputDir, "article.doc"), renderArticleWordDocument(recording, tabs, exportSteps), "utf8");
-fs.writeFileSync(path.join(outputDir, "video-timeline.json"), JSON.stringify(timeline, null, 2), "utf8");
+// Renderers may read this file from another process. Publish complete JSON only.
+publishExport(path.join(outputDir, "video-timeline.json"), (draft) => {
+  fs.writeFileSync(draft, JSON.stringify(timeline, null, 2), "utf8");
+});
 fs.writeFileSync(path.join(outputDir, "video-storyboard.html"), renderVideoStoryboard(recording, timeline), "utf8");
 
 console.log(`Generated ${path.join(outputDir, "article.html")}`);
